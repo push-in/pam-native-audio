@@ -1,6 +1,10 @@
 {
     "name": "pushinbr/pam-native-audio",
     "description": "Native audio for PAM Native: headless player (queues, playback rate, audio focus, caching, proximity earpiece routing) and the voice recorder.",
+    "homepage": "https://pamphp.com/native/plugin-catalog/",
+    "support": {
+        "docs": "https://pamphp.com/native/plugin-catalog/"
+    },
     "type": "pam-native-plugin",
     "keywords": [
         "pam-native",

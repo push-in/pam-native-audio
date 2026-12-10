@@ -3,7 +3,7 @@
     "version": 1,
     "protocol": 1,
     "pamNative": {
-        "minimum": "1.53.1",
+        "minimum": "1.56.0",
         "maximumExclusive": "2.0.0"
     },
     "capabilities": {
@@ -50,6 +50,20 @@
         ],
         "usageDescriptions": {
             "NSMicrophoneUsageDescription": "Record voice messages."
+        }
+    },
+    "options": {
+        "configKey": "audio",
+        "flags": {
+            "backgroundPlayback": {
+                "description": "Keep playing with the screen off, with lock-screen and notification controls.",
+                "android": {
+                    "manifest": "android/src/background/AndroidManifest.xml"
+                },
+                "ios": {
+                    "infoPlist": "ios/background/Info.plist"
+                }
+            }
         }
     },
     "idl": "pam-native.idl.json",

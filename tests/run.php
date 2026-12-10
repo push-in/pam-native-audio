@@ -286,6 +286,10 @@ $test('background playback stays out of the base manifests and the opt-in fragme
     $check($services($tested) === $services($optIn), 'the instrumented suite runs with the opt-in service as merged into an app');
     $check(array_values(array_intersect($permissions($tested), $fgs)) === $fgs, 'and with its permissions');
 
+    $option = $plugin['options']['flags']['backgroundPlayback'] ?? [];
+    $check(($plugin['options']['configKey'] ?? null) === 'audio', 'the option lives in plugins.audio');
+    $check(($option['android']['manifest'] ?? null) === 'android/src/background/AndroidManifest.xml' && ($option['ios']['infoPlist'] ?? null) === 'ios/background/Info.plist', 'backgroundPlayback carries both fragments');
+
     $plist = (string) file_get_contents($root.'/ios/background/Info.plist');
     $check(preg_match('#<key>UIBackgroundModes</key>\s*<array>\s*<string>audio</string>\s*</array>#', $plist) === 1 && substr_count($plist, '<key>') === 1, 'Info.plist fragment adds only the audio background mode');
 });

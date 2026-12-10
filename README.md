@@ -59,8 +59,8 @@ Event handlers run on the PHP worker; writing component properties from them re-
 
 | Platform | Support | Notes |
 | --- | --- | --- |
-| Android | API 24+ | Media3 ExoPlayer, datasource and database 1.10.1; 64 MiB LRU cache in `cacheDir/pam-audio-cache` |
-| iOS | 15.0+ | `AVQueuePlayer` + `AVAudioSession` (AVFoundation, CoreMedia); not validated on a device yet |
+| Android | API 24+ | Media3 ExoPlayer, datasource, database and session 1.10.1; 64 MiB LRU cache in `cacheDir/pam-audio-cache` |
+| iOS | 15.0+ | `AVQueuePlayer` + `AVAudioSession` (AVFoundation, CoreMedia), Now Playing and remote commands (MediaPlayer); not validated on a device yet |
 | PAM Native | 1.46.0 to < 2.0.0 | From `pam-native.plugin.json`; PHP 8.5+ |
 
 <a id="requirements"></a>
@@ -70,8 +70,9 @@ Event handlers run on the PHP worker; writing component properties from them re-
 | --- | --- |
 | Android | `android.permission.RECORD_AUDIO` (recorder), `MODIFY_AUDIO_SETTINGS` (communication mode for the earpiece), `WAKE_LOCK` (proximity screen-off); the AAR manifest adds `INTERNET` and `ACCESS_NETWORK_STATE` for remote sources |
 | iOS | `NSMicrophoneUsageDescription` ("Record voice messages.") |
+| Only with `plugins.audio.backgroundPlayback` | Android: `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_MEDIA_PLAYBACK` and the `mediaPlayback` service `dev.pam.audio.PamAudioPlaybackService`. iOS: `UIBackgroundModes` `audio` |
 
-Playback needs no runtime permission. The player requests transient audio focus and pauses when focus is lost, on interruptions (a phone call) and when headphones are unplugged. The package does not declare the iOS `audio` background mode, so iOS suspends playback when the app goes to the background unless another plugin (for example `pam-native-calls`) or your host declares it. Full platform notes: [docs/platform-notes.md](docs/platform-notes.md).
+Playback needs no runtime permission. The player requests transient audio focus and pauses when focus is lost, on interruptions (a phone call) and when headphones are unplugged. Background playback with lock-screen controls is opt-in: without it iOS suspends playback when the app goes to the background, and the app carries no foreground service. See [Background playback](docs/guide.md#background-playback). Full platform notes: [docs/platform-notes.md](docs/platform-notes.md).
 
 <a id="what-you-can-build"></a>
 ## <picture><img src=".github/assets/icons/sparkle.svg" width="22" height="22" alt=""></picture> What you can build
@@ -80,6 +81,7 @@ Playback needs no runtime permission. The player requests transient audio focus 
 - **Auto-advance** through consecutive voice notes with a native queue (up to 200 items): the next note starts even if PHP is busy rendering.
 - **Ear-to-phone playback**: `AudioRoute::Auto` moves playback to the earpiece (voice stream, screen off) while the phone is at the ear and back to the speaker when it is lowered; wired and Bluetooth headsets are left alone.
 - **Cached remote audio**: https sources stream on first play and are kept in a 64 MiB LRU cache.
+- **Podcast and music playback in the background** (opt-in): track details and controls on the lock screen, in the Android media notification and in iOS Control Center; headset, Bluetooth and car buttons report to PHP through `onRemoteCommand`.
 
 PHP never polls: the native side pushes compact events.
 
@@ -115,6 +117,7 @@ A source is either an `http(s)://` URL (at most 4096 bytes) or a path **relative
 
 | `pushinbr/pam-native-audio` | `pushinbr/pam-native` | Android | iOS |
 | --- | --- | --- | --- |
+| 0.5.x | `>=1.53.1 <2.0.0` (manifest) | API 24+ | 15+ |
 | 0.3.x | `>=1.46.0 <2.0.0` (manifest) | API 26+ | 15+ |
 | 0.2.x | `>=1.0.35 <2.0.0` (tested with 1.14.x) | API 26+ | 15+ |
 | 0.1.x | `>=1.0.35 <2.0.0` | API 26+ | Not supported |
@@ -127,20 +130,28 @@ pam tests/run.php
 cd android && ../../pam-native/android/gradlew -p . connectedDebugAndroidTest
 ```
 
-The instrumented suite plays generated WAV files through ExoPlayer: queue auto-advance with progress and end events, pause/resume/seek/rate on the live player, single current player, proximity earpiece routing (voice stream, audio mode, route events) and failure handling. `ios/Tests/AudioPlayerTests.swift` mirrors it with XCTest.
+The instrumented suite plays generated WAV files through ExoPlayer: queue auto-advance with progress and end events, pause/resume/seek/rate on the live player, single current player, proximity earpiece routing (voice stream, audio mode, route events) and failure handling. `MediaSessionInstrumentedTest` runs as an app with background playback enabled: foreground service and media notification, a media-button pause reported to PHP, seek and next from a controller, no session without the option, and two minutes behind Home with the screen off. `ios/Tests/AudioPlayerTests.swift` mirrors the player suite with XCTest, and `tests/ios-nowplaying/main.swift` checks Now Playing and the remote commands on a simulator. CI runs all of them (`.github/workflows/ci.yml`).
 
 <a id="docs"></a>
 ## <picture><img src=".github/assets/icons/book.svg" width="22" height="22" alt=""></picture> Docs
 
 - [PAM Native overview](https://pamphp.com/native/overview/)
 - [PAM introduction](https://pamphp.com/introduction/)
-- [Playback guide](docs/guide.md): play, queue, the Zé Chat player, limits and troubleshooting
+- [Playback guide](docs/guide.md): play, queue, the Zé Chat player, background playback, limits and troubleshooting
 - [API reference](docs/api-reference.md)
 - [Install and platform notes](docs/platform-notes.md)
 - [Package docs](https://pamphp.com/native/plugin-catalog/)
 - [Example app](example/)
 - [Changelog](CHANGELOG.md)
 - [Report an issue](https://github.com/push-in/pam-native-audio/issues)
+
+<a id="evaluated-packages"></a>
+## Evaluated packages
+
+| Package | Decision | Why |
+| --- | --- | --- |
+| `androidx.media3:media3-session` 1.10.1 | Used (background playback) | Google's official Media3 session and `MediaSessionService`, Apache-2.0, same release as the ExoPlayer the plugin already ships (mixing Media3 versions breaks at runtime). 1.10.1 was published 2026-05-12; no advisory in OSV (checked 2026-12-10). 1.12.0 is still a release candidate. |
+| Apple `MediaPlayer` | Used (Now Playing, remote commands) | System framework, iOS 15+, nothing to install. |
 
 <a id="pam-ecosystem"></a>
 ## <picture><img src=".github/assets/icons/plug.svg" width="22" height="22" alt=""></picture> Part of the PAM ecosystem

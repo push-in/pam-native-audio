@@ -105,13 +105,77 @@ Handlers compare the `AudioPlayer` argument with the current player so late
 events of a replaced player are ignored. A runnable minimal app is in
 [`example/`](../example).
 
+## Background playback
+
+Podcasts, music, lessons and meditation keep playing with the screen off and
+show their track and controls on the lock screen. Two steps:
+
+1. **Enable it for the app** in `pam-native.json`, then rebuild:
+
+   ```json
+   {
+       "plugins": {
+           "audio": { "backgroundPlayback": true }
+       }
+   }
+   ```
+
+   This adds a `mediaPlayback` foreground service with `FOREGROUND_SERVICE` and
+   `FOREGROUND_SERVICE_MEDIA_PLAYBACK` on Android and the `audio` background mode
+   on iOS. Apps that leave it off get none of them, so a chat app that only plays
+   voice notes does not have to file the Play Console foreground-service
+   declaration. An app that enables it does: choose "Media playback" there.
+
+2. **Give the player its track details** with `nowPlaying()`:
+
+   ```php
+   use Pam\Native\Audio\{AudioPlayer, RemoteCommand, TrackMetadata};
+
+   AudioPlayer::make('https://cdn.example.com/show/41.mp3')
+       ->queue('https://cdn.example.com/show/42.mp3')
+       ->nowPlaying(
+           new TrackMetadata('Episode 41', artist: 'The Show', artwork: 'https://cdn.example.com/show/cover.jpg'),
+           new TrackMetadata('Episode 42', artist: 'The Show', artwork: 'https://cdn.example.com/show/cover.jpg'),
+       )
+       ->onRemoteCommand(function (RemoteCommand $command, int $positionMillis): void {
+           // Already applied natively; keep your own state in sync.
+           $this->paused = $command === RemoteCommand::Pause;
+       })
+       ->play();
+   ```
+
+Only a player with `nowPlaying()` becomes the media session player. Voice notes
+without it behave as before: one tap plays, and nothing appears on the lock
+screen. Starting a new player stops the previous one and replaces the lock
+screen entry.
+
+What each platform does:
+
+| | Android | iOS |
+| --- | --- | --- |
+| Keeps playing | Media3 `MediaSessionService` in the foreground while playing | `audio` background mode, `AVAudioSession` `.playback` |
+| Shows | Media notification and lock screen (title, artist, album, artwork, position) | Lock screen and Control Center (same fields, queue position) |
+| Controls | Play, pause, seek, next, previous from the notification, lock screen, headsets, Bluetooth and cars | Play, pause, toggle, scrub, next, previous |
+| Who may control | The app, System UI and trusted system controllers (Android Auto, Automotive); other apps are refused | The system |
+
+The native player applies each command at once, even while PHP is busy, and
+`onRemoteCommand` reports it afterwards. Previous restarts the item after 3 s and
+otherwise goes back one item, like Media3. The media notification is exempt from
+the Android 13 notification permission.
+
+Not included: a playlist managed by the plugin, Android Auto browsing and
+CarPlay. `pam-native-video` players are not covered.
+
 ## Limits and troubleshooting
 
 - **Nothing plays from a recording:** pass the sandbox-relative path, not an
   absolute path or `file://` URI.
 - **State and progress never arrive (0.2.0):** upgrade to 0.2.1; the event
   long-poll now starts only after `play` succeeds.
-- **Playback stops in the background on iOS:** declare the `audio` background mode.
+- **Playback stops in the background:** enable `plugins.audio.backgroundPlayback`
+  and call `nowPlaying()` on the player (see [Background playback](#background-playback)).
+  Without both, iOS suspends the app and Android may stop it. The native log
+  says `nowPlaying() needs plugins.audio.backgroundPlayback` when only the second is there.
 - **The earpiece never engages:** `AudioRoute::Auto` needs a proximity sensor
   and is ignored while a headset is connected; force `AudioRoute::Earpiece` to test.
 - **iOS validation:** the iOS implementation mirrors the Android suite

@@ -30,6 +30,8 @@ use Pam\Native\Audio\AudioRoute;
 use Pam\Native\Audio\PlaybackProgress;
 use Pam\Native\Audio\PlaybackRate;
 use Pam\Native\Audio\PlaybackState;
+use Pam\Native\Audio\RemoteCommand;
+use Pam\Native\Audio\TrackMetadata;
 use Pam\Native\Component;
 use Pam\Native\Disposable;
 use Pam\Native\Internal\ComponentLifecycle;
@@ -72,7 +74,7 @@ $install = static function (string ...$extra): FakeNativeModuleTransport {
 $methods = static fn (FakeNativeModuleTransport $t): array => array_map(static fn ($c): string => $c->method, $t->calls());
 
 $test('coded variants are sequential and rates map to factors', static function () use ($check): void {
-    foreach ([PlaybackRate::cases(), AudioRoute::cases(), PlaybackState::cases(), AudioEventKind::cases()] as $cases) {
+    foreach ([PlaybackRate::cases(), AudioRoute::cases(), PlaybackState::cases(), AudioEventKind::cases(), RemoteCommand::cases()] as $cases) {
         $values = array_map(static fn ($case): int => $case->value, $cases);
         $check($values === range(1, count($values)), 'not sequential');
     }
@@ -113,6 +115,61 @@ $test('events update state, progress, queue index and end', static function () u
     $check($log === ['state:Playing', 'progress:0.25', 'item:1:voice/b.m4a', 'route:Earpiece', 'end'], implode(',', $log));
     $check($player->state() === PlaybackState::Ended && $player->isStopped() && AudioPlayer::current() === null, 'ended');
     $transport->assertCalled('audio-player', 'next', 5);
+    NativeTestHarness::uninstall();
+});
+
+$test('nowPlaying sends one metadata object per track and stays off the wire without it', static function () use ($install, $check, $throws): void {
+    $transport = $install();
+    $transport->succeed('audio-player', 'next', [], DispatchMode::Deferred)->succeed('audio-player', 'next', [], DispatchMode::Deferred);
+    $player = AudioPlayer::make('https://cdn.example.com/ep1.mp3')->queue('podcasts/ep2.mp3')
+        ->nowPlaying(
+            new TrackMetadata('Episode 1', 'The Show', 'Season 2', 'https://cdn.example.com/cover.jpg'),
+            new TrackMetadata('Épisode 2 — «live»'),
+        )->play();
+    $payload = Wire::decodeMap($transport->calls()[0]->payload);
+    $check(json_decode($payload['tracksJson'], true) === [
+        ['title' => 'Episode 1', 'artist' => 'The Show', 'album' => 'Season 2', 'artwork' => 'https://cdn.example.com/cover.jpg'],
+        ['title' => 'Épisode 2 — «live»'],
+    ], $payload['tracksJson']);
+    $check(str_contains($payload['tracksJson'], 'Épisode') && str_contains($payload['tracksJson'], 'cdn.example.com/cover'), 'unescaped UTF-8 and slashes');
+    $check(count($player->tracks()) === 2, 'tracks()');
+    $throws(LogicException::class, static fn () => $player->nowPlaying(new TrackMetadata('late')));
+    $player->stop();
+    AudioPlayer::make('voice/a.m4a')->play()->stop();
+    $check(!array_key_exists('tracksJson', Wire::decodeMap($transport->calls()[3]->payload)), 'voice notes send no metadata');
+    NativeTestHarness::uninstall();
+});
+
+$test('track metadata is validated before anything reaches the native side', static function () use ($throws, $check): void {
+    foreach (['', '   ', str_repeat('a', 513), "\xC3\x28"] as $title) {
+        $throws(InvalidArgumentException::class, static fn () => new TrackMetadata($title));
+    }
+    $throws(InvalidArgumentException::class, static fn () => new TrackMetadata('t', artist: ''));
+    foreach (['/etc/passwd', '../cover.jpg', 'file:///cover.jpg', 'content://media/1'] as $artwork) {
+        $throws(InvalidArgumentException::class, static fn () => new TrackMetadata('t', artwork: $artwork));
+    }
+    $check((new TrackMetadata('t', artwork: 'covers/1.jpg'))->toWire() === ['title' => 't', 'artwork' => 'covers/1.jpg'], 'sandbox artwork');
+    $throws(InvalidArgumentException::class, static fn () => AudioPlayer::make('voice/a.m4a')->nowPlaying());
+    $throws(InvalidArgumentException::class, static fn () => AudioPlayer::make('voice/a.m4a')->nowPlaying(new TrackMetadata('a'), new TrackMetadata('b'))->play());
+});
+
+$test('remote commands reach onRemoteCommand after the native player applied them', static function () use ($install, $check): void {
+    $transport = $install();
+    $transport->succeed('audio-player', 'next', ['kind' => 7, 'command' => 2], DispatchMode::Deferred)
+        ->succeed('audio-player', 'next', ['kind' => 2, 'state' => 4], DispatchMode::Deferred)
+        ->succeed('audio-player', 'next', ['kind' => 7, 'command' => 5, 'position' => 42_000], DispatchMode::Deferred)
+        ->succeed('audio-player', 'next', ['kind' => 7, 'command' => 99], DispatchMode::Deferred)
+        ->succeed('audio-player', 'next', ['kind' => 7, 'command' => 3, 'index' => 1], DispatchMode::Deferred)
+        ->succeed('audio-player', 'next', [], DispatchMode::Deferred);
+    $log = [];
+    $player = AudioPlayer::make('podcasts/1.mp3')->queue('podcasts/2.mp3')->nowPlaying(new TrackMetadata('One'), new TrackMetadata('Two'))
+        ->onRemoteCommand(static function (RemoteCommand $command, int $position, AudioPlayer $p) use (&$log): void { $log[] = "{$command->name}:{$position}:{$p->index()}"; })
+        ->onStateChange(static function (PlaybackState $state) use (&$log): void { $log[] = 'state:'.$state->name; })
+        ->play();
+    $transport->flush();
+    $check($log === ['Pause:0:0', 'state:Paused', 'Seek:42000:0', 'Next:0:1'], implode(',', $log));
+    $check(!$player->isStopped() && $player->state() === PlaybackState::Paused, 'a remote pause leaves the player alive');
+    $player->stop();
     NativeTestHarness::uninstall();
 });
 
@@ -193,6 +250,44 @@ $test('manifest targets the PAM Native release composer requires (recorder plugi
     $check(array_column($plugin['modules'], 'name') === ['audio-player', 'audio-recorder'], 'modules');
     $check(in_array('androidx.media3:media3-exoplayer:1.10.1', $plugin['android']['dependencies'], true), 'exoplayer');
     $check(in_array('android.permission.WAKE_LOCK', $plugin['android']['permissions'], true), 'wake lock');
+});
+
+$test('background playback stays out of the base manifests and the opt-in fragments match the tested app', static function () use ($check): void {
+    $root = dirname(__DIR__);
+    $xml = static function (string $path): SimpleXMLElement {
+        $document = simplexml_load_file($path);
+        if ($document === false) {
+            throw new RuntimeException("cannot parse {$path}");
+        }
+        $document->registerXPathNamespace('android', 'http://schemas.android.com/apk/res/android');
+
+        return $document;
+    };
+    $permissions = static fn (SimpleXMLElement $m): array => array_map(static fn ($p): string => (string) $p->attributes('android', true)['name'], $m->xpath('/manifest/uses-permission'));
+    $services = static fn (SimpleXMLElement $m): array => array_map(static fn ($s): string => $s->asXML(), $m->xpath('/manifest/application/service'));
+    $plugin = json_decode((string) file_get_contents($root.'/pam-native.plugin.json'), true, flags: JSON_THROW_ON_ERROR);
+
+    $base = $xml($root.'/'.$plugin['android']['manifest']);
+    $check($services($base) === [], 'the base manifest declares no service');
+    $fgs = ['android.permission.FOREGROUND_SERVICE', 'android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK'];
+    $check(array_intersect($fgs, [...$permissions($base), ...$plugin['android']['permissions']]) === [], 'no foreground-service permission without the opt-in');
+    $check(!str_contains((string) file_get_contents($root.'/pam-native.plugin.json'), 'UIBackgroundModes') && !isset($plugin['ios']['infoPlist']), 'no iOS background mode without the opt-in');
+
+    $optIn = $xml($root.'/android/src/background/AndroidManifest.xml');
+    $check($permissions($optIn) === $fgs, 'opt-in permissions');
+    [$service] = $optIn->xpath('/manifest/application/service');
+    $attributes = $service->attributes('android', true);
+    $check((string) $attributes['name'] === 'dev.pam.audio.PamAudioPlaybackService' && (string) $attributes['foregroundServiceType'] === 'mediaPlayback', 'mediaPlayback service');
+    $check((string) $service->{'intent-filter'}->action->attributes('android', true)['name'] === 'androidx.media3.session.MediaSessionService', 'Media3 session action');
+    $kotlin = (string) file_get_contents($root.'/android/src/main/kotlin/dev/pam/audio/PamMediaSession.kt');
+    $check(str_contains($kotlin, 'class PamAudioPlaybackService : MediaSessionService()'), 'the declared class exists');
+
+    $tested = $xml($root.'/android/src/androidTest/AndroidManifest.xml');
+    $check($services($tested) === $services($optIn), 'the instrumented suite runs with the opt-in service as merged into an app');
+    $check(array_values(array_intersect($permissions($tested), $fgs)) === $fgs, 'and with its permissions');
+
+    $plist = (string) file_get_contents($root.'/ios/background/Info.plist');
+    $check(preg_match('#<key>UIBackgroundModes</key>\s*<array>\s*<string>audio</string>\s*</array>#', $plist) === 1 && substr_count($plist, '<key>') === 1, 'Info.plist fragment adds only the audio background mode');
 });
 
 final class AudioSnapshotFixture extends Component

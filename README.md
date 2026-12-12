@@ -61,7 +61,7 @@ Event handlers run on the PHP worker; writing component properties from them re-
 | --- | --- | --- |
 | Android | API 24+ | Media3 ExoPlayer, datasource, database and session 1.10.1; 64 MiB LRU cache in `cacheDir/pam-audio-cache` |
 | iOS | 15.0+ | `AVQueuePlayer` + `AVAudioSession` (AVFoundation, CoreMedia), Now Playing and remote commands (MediaPlayer); not validated on a device yet |
-| PAM Native | 1.56.0 to < 2.0.0 | From `pam-native.plugin.json` (plugin options need 1.56.0); PHP 8.5+ |
+| PAM Native | 1.57.0 to < 2.0.0 | From `pam-native.plugin.json` (plugin options need 1.57.0); PHP 8.5+ |
 
 <a id="requirements"></a>
 ## <picture><img src=".github/assets/icons/shield.svg" width="22" height="22" alt=""></picture> Permissions and requirements
@@ -117,7 +117,7 @@ A source is either an `http(s)://` URL (at most 4096 bytes) or a path **relative
 
 | `pushinbr/pam-native-audio` | `pushinbr/pam-native` | Android | iOS |
 | --- | --- | --- | --- |
-| 0.5.x | `>=1.56.0 <2.0.0` (manifest; plugin options) | API 24+ | 15+ |
+| 0.5.x | `>=1.57.0 <2.0.0` (manifest; plugin options) | API 24+ | 15+ |
 | 0.3.x | `>=1.46.0 <2.0.0` (manifest) | API 26+ | 15+ |
 | 0.2.x | `>=1.0.35 <2.0.0` (tested with 1.14.x) | API 26+ | 15+ |
 | 0.1.x | `>=1.0.35 <2.0.0` | API 26+ | Not supported |

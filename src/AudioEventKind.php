@@ -13,4 +13,5 @@ enum AudioEventKind: int
     case Ended = 4;
     case Failure = 5;
     case Route = 6;
+    case RemoteCommand = 7;
 }

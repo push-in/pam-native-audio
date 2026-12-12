@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Added: background playback with lock-screen controls, opt-in with `plugins.audio.backgroundPlayback` in `pam-native.json`. `AudioPlayer::nowPlaying(TrackMetadata ...)` gives a player its track details (title, artist, album, artwork) and makes it the app's media session player: a Media3 `MediaSessionService` in the foreground with the media notification on Android, and Now Playing with the `audio` background mode on iOS. Apps that do not enable it get no foreground service, permission or background mode.
+- Added: `AudioPlayer::onRemoteCommand()` and the `RemoteCommand` enum report play, pause, next, previous and seek from the lock screen, notification, Control Center, headsets and cars, after the native player applied them.
+- Fixed: the docs said playback goes on in the background on Android; without a foreground service Android may stop it, and iOS always suspended it.
+- Android: depends on `androidx.media3:media3-session` 1.10.1 (same release as ExoPlayer).
+- CI: PHP contracts, Android lint and instrumented tests on an API 34 emulator, iOS harness build and the Now Playing check on a simulator.
+
 ## 0.4.1 - 2026-11-24
 
 - Changed: `AudioPlayer` implements `Pam\Native\Disposable` (`dispose()` stops, `disposed()` reports `isStopped()`), so a component holding a player no longer re-renders on every progress event. Progress remains available through `progress()` and `onProgress()`.

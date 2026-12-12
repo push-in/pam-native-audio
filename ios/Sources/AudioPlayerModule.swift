@@ -68,15 +68,28 @@ public final class AudioPlayerModule: NativeModule, ClosableNativeModule, @unche
             route: Int(values.integer("route", Int64(PamAudioPlayer.routeAuto))),
             volume: Float(min(max(values.decimal("volume", 1), 0), 1)),
             startAt: max(values.integer("startAt", 0), 0),
-            progressInterval: min(max(values.integer("progressInterval", 250), 50), 5_000)
+            progressInterval: min(max(values.integer("progressInterval", 250), 50), 5_000),
+            tracks: try tracks(values, sources: sources.count)
         )
     }
-}
 
-struct AudioError: LocalizedError {
-    let message: String
-    init(_ message: String) { self.message = message }
-    var errorDescription: String? { message }
+    static func tracks(_ values: [String: WireValue], sources: Int) throws -> [TrackMetadata] {
+        guard case let .text(json)? = values["tracksJson"] else { return [] }
+        guard let array = try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [[String: Any]],
+              (1...sources).contains(array.count) else {
+            throw AudioError("Provide between 1 and \(sources) tracks")
+        }
+        return try array.enumerated().map { index, track in
+            func field(_ name: String) -> String? {
+                guard let value = track[name] as? String, !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+                return value
+            }
+            guard let title = field("title") else { throw AudioError("Track \(index) has no title") }
+            let artwork = field("artwork")
+            if let artwork, !PlayerConfig.isValidSource(artwork) { throw AudioError("Invalid artwork \(artwork)") }
+            return TrackMetadata(title: title, artist: field("artist"), album: field("album"), artwork: artwork)
+        }
+    }
 }
 
 func succeed(_ completion: ModuleCompletion, _ values: [String: WireValue] = [:]) {
@@ -115,6 +128,7 @@ struct PlayerConfig {
     let volume: Float
     let startAt: Int64
     let progressInterval: Int64
+    var tracks: [TrackMetadata] = []
 
     static func isValidSource(_ source: String) -> Bool {
         if source.range(of: "^https?://\\S+$", options: [.regularExpression, .caseInsensitive]) != nil { return true }
@@ -230,7 +244,7 @@ enum AudioPlayers {
 
 /// One AVQueuePlayer with a native queue, periodic progress, interruption and
 /// route-loss handling and proximity-driven earpiece routing.
-final class PamAudioPlayer: NSObject {
+final class PamAudioPlayer: NSObject, NowPlayingOwner {
     static let routeAuto = 1
     static let routeSpeaker = 2
     static let routeEarpiece = 3
@@ -245,6 +259,7 @@ final class PamAudioPlayer: NSObject {
     static let eventEnded: Int64 = 4
     static let eventFailure: Int64 = 5
     static let eventRoute: Int64 = 6
+    static let eventRemoteCommand: Int64 = 7
 
     let id: String
     let events = EventChannel(capacity: 64)
@@ -262,10 +277,12 @@ final class PamAudioPlayer: NSObject {
     private var timeObserver: Any?
     private var observations: [NSKeyValueObservation] = []
     private var notifications: [NSObjectProtocol] = []
+    private let nowPlaying: PamNowPlaying
 
-    init(config: PlayerConfig) {
+    init(config: PlayerConfig, nowPlaying: PamNowPlaying = .shared) {
         id = config.id
         self.config = config
+        self.nowPlaying = nowPlaying
         rate = config.rate
         route = config.route
         super.init()
@@ -283,6 +300,7 @@ final class PamAudioPlayer: NSObject {
         observe()
         player.playImmediately(atRate: rate)
         applyRoute()
+        if !config.tracks.isEmpty { nowPlaying.attach(self, tracks: config.tracks) }
     }
 
     func pause() {
@@ -296,7 +314,10 @@ final class PamAudioPlayer: NSObject {
 
     func seek(_ position: Int64) {
         player.seek(to: CMTime(value: max(position, 0), timescale: 1_000), toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
-            self?.emitProgress()
+            DispatchQueue.main.async {
+                self?.emitProgress()
+                self?.nowPlaying.update()
+            }
         }
     }
 
@@ -332,6 +353,45 @@ final class PamAudioPlayer: NSObject {
     }
 
     var currentRate: Float { rate }
+
+    // MARK: Now Playing
+
+    var nowPlayingIndex: Int { index }
+    var nowPlayingCount: Int { urls.count }
+    var nowPlayingPosition: Int64 { position }
+    var nowPlayingRate: Float { rate }
+    var nowPlayingIsPlaying: Bool { isPlaying }
+
+    var nowPlayingDuration: Int64 {
+        let seconds = player.currentItem?.duration.seconds ?? 0
+        return seconds.isFinite ? Int64(max(seconds, 0) * 1_000) : 0
+    }
+
+    /// A lock-screen or Control Center command: applied here, then reported.
+    func remoteCommand(_ command: PamNowPlaying.Command, position: Int64) {
+        guard !finished else { return }
+        var reported = self.position
+        switch command {
+        case .play: resume()
+        case .pause: pause()
+        case .next: try? skipTo(index + 1)
+        case .previous:
+            if self.position > PamNowPlaying.restartThreshold || index == 0 {
+                seek(0)
+            } else {
+                try? skipTo(index - 1)
+            }
+            reported = 0
+        case .seek:
+            seek(position)
+            reported = position
+        }
+        emit(Self.eventRemoteCommand, [
+            "command": .integer(command.rawValue),
+            "position": .integer(reported),
+            "index": .integer(Int64(index)),
+        ])
+    }
 
     /// Test hook equivalent to a proximity change.
     func simulateProximity(_ near: Bool) { onProximity(near) }
@@ -387,6 +447,7 @@ final class PamAudioPlayer: NSObject {
                       let new = change.newValue, new != nil else { return }
                 self.index = min(self.index + 1, self.urls.count - 1)
                 self.emit(Self.eventItemChanged, ["index": .integer(Int64(self.index))])
+                self.nowPlaying.update()
             }
         })
         notifications.append(center.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: nil, queue: .main) { [weak self] note in
@@ -435,6 +496,7 @@ final class PamAudioPlayer: NSObject {
         @unknown default:
             break
         }
+        nowPlaying.update()
         updateProximityMonitoring()
     }
 
@@ -461,6 +523,7 @@ final class PamAudioPlayer: NSObject {
         }
         released = true
         finished = true
+        nowPlaying.detach(self)
         removeProgressObserver()
         observations.forEach { $0.invalidate() }
         observations = []
@@ -555,11 +618,7 @@ final class PamAudioPlayer: NSObject {
             guard let url = URL(string: source) else { throw AudioError("Invalid source \(source)") }
             return AudioCache.shared.cachedOrStream(url)
         }
-        let root = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("pam-files").standardizedFileURL.resolvingSymlinksInPath()
-        let file = root.appendingPathComponent(source).standardizedFileURL.resolvingSymlinksInPath()
-        guard file.path.hasPrefix(root.path + "/") else { throw AudioError("Audio path escapes the sandbox") }
-        return file
+        return try AudioSandbox.file(source)
     }
 }
 

@@ -3,7 +3,7 @@
     "version": 1,
     "protocol": 1,
     "pamNative": {
-        "minimum": "1.53.1",
+        "minimum": "1.57.0",
         "maximumExclusive": "2.0.0"
     },
     "capabilities": {
@@ -29,7 +29,8 @@
             "androidx.lifecycle:lifecycle-process:2.6.2",
             "androidx.media3:media3-exoplayer:1.10.1",
             "androidx.media3:media3-datasource:1.10.1",
-            "androidx.media3:media3-database:1.10.1"
+            "androidx.media3:media3-database:1.10.1",
+            "androidx.media3:media3-session:1.10.1"
         ],
         "sourceDirs": [
             "android/src/main/kotlin"
@@ -44,10 +45,25 @@
         ],
         "frameworks": [
             "AVFoundation",
-            "CoreMedia"
+            "CoreMedia",
+            "MediaPlayer"
         ],
         "usageDescriptions": {
             "NSMicrophoneUsageDescription": "Record voice messages."
+        }
+    },
+    "options": {
+        "configKey": "audio",
+        "flags": {
+            "backgroundPlayback": {
+                "description": "Keep playing with the screen off, with lock-screen and notification controls.",
+                "android": {
+                    "manifest": "android/src/background/AndroidManifest.xml"
+                },
+                "ios": {
+                    "infoPlist": "ios/background/Info.plist"
+                }
+            }
         }
     },
     "idl": "pam-native.idl.json",

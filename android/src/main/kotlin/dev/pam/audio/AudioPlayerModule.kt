@@ -45,7 +45,7 @@ class AudioPlayerModule(private val context: Context) : NativeModule {
         val array = JSONArray(values.text("sourcesJson"))
         val sources = List(array.length()) { array.getString(it) }
         require(sources.isNotEmpty() && sources.size <= 200) { "Provide between 1 and 200 sources" }
-        sources.forEach { require(SOURCE.matches(it) || (!it.startsWith("/") && !it.contains("..") && !it.contains("://"))) { "Invalid source $it" } }
+        sources.forEach { require(validSource(it)) { "Invalid source $it" } }
         return PlayerConfig(
             id = id,
             sources = sources,
@@ -54,8 +54,30 @@ class AudioPlayerModule(private val context: Context) : NativeModule {
             volume = values.decimal("volume", 1.0).toFloat().coerceIn(0f, 1f),
             startAt = values.integer("startAt", 0).coerceAtLeast(0),
             progressInterval = values.integer("progressInterval", 250).coerceIn(50, 5_000),
+            tracks = tracks(values, sources.size),
         )
     }
+
+    private fun tracks(values: Map<String, WireValue>, sources: Int): List<TrackMetadata> {
+        val json = (values["tracksJson"] as? WireValue.Text)?.value ?: return emptyList()
+        val array = JSONArray(json)
+        require(array.length() in 1..sources) { "Provide between 1 and $sources tracks" }
+        return List(array.length()) { index ->
+            val track = array.getJSONObject(index)
+            fun field(name: String): String? = track.optString(name).takeIf { track.has(name) && it.isNotBlank() }
+            val artwork = field("artwork")
+            require(artwork == null || validSource(artwork)) { "Invalid artwork $artwork" }
+            TrackMetadata(
+                title = requireNotNull(field("title")) { "Track $index has no title" },
+                artist = field("artist"),
+                album = field("album"),
+                artwork = artwork,
+            )
+        }
+    }
+
+    private fun validSource(source: String): Boolean =
+        SOURCE.matches(source) || (source.isNotEmpty() && !source.startsWith("/") && !source.contains("..") && !source.contains("://"))
 
     private companion object {
         val SOURCE = Regex("https?://\\S+", RegexOption.IGNORE_CASE)

@@ -149,8 +149,9 @@ jobs:
     runs-on: macos-26
     timeout-minutes: 40
     env:
-      # `pam-native plugin:harness` ships with pushinbr/pam-native 1.55.1.
-      PAM_NATIVE_REF: v1.55.1
+      # The `options` manifest field (background playback) needs pushinbr/pam-native 1.57.0,
+      # the minimum composer.json requires.
+      PAM_NATIVE_REF: v1.57.0
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:

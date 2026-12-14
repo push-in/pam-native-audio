@@ -70,7 +70,7 @@ class MediaSessionInstrumentedTest {
 
     @Test
     fun nowPlayingRunsAsAForegroundMediaSessionWithTheTrackInTheNotification() {
-        assertTrue(play("np1", listOf("podcast/ep1.wav", "podcast/ep2.wav"), TRACKS).ok)
+        play("np1", listOf("podcast/ep1.wav", "podcast/ep2.wav"), TRACKS).assertOk()
         val events = collect("np1")
         awaitEvent(events) { it.int("kind") == 2L && it.int("state") == 3L }
 
@@ -83,7 +83,7 @@ class MediaSessionInstrumentedTest {
         waitUntil(10_000) { mediaNotificationTitle() == "Episode 1" }
 
         // Voice-note players without metadata never touch the session.
-        assertTrue(play("vn", listOf("podcast/ep2.wav")).ok)
+        play("vn", listOf("podcast/ep2.wav")).assertOk()
         waitUntil(5_000) { onMain { PamMediaSession.current() } == null }
         waitUntil(10_000) { !playbackServiceRunning() }
         waitUntil(5_000) { mediaNotificationTitle() == null }
@@ -91,7 +91,7 @@ class MediaSessionInstrumentedTest {
 
     @Test
     fun aMediaButtonPauseReachesPhpAsARemoteCommandAndPausesNatively() {
-        assertTrue(play("np2", listOf("podcast/ep1.wav"), TRACKS).ok)
+        play("np2", listOf("podcast/ep1.wav"), ONE_TRACK).assertOk()
         val events = collect("np2")
         awaitEvent(events) { it.int("kind") == 2L && it.int("state") == 3L }
         waitUntil(10_000) { playbackServiceForeground() }
@@ -110,7 +110,7 @@ class MediaSessionInstrumentedTest {
 
     @Test
     fun anInAppControllerSeeksAndSkipsWithTheCommandsReported() {
-        assertTrue(play("np3", listOf("podcast/ep1.wav", "podcast/ep2.wav"), TRACKS).ok)
+        play("np3", listOf("podcast/ep1.wav", "podcast/ep2.wav"), TRACKS).assertOk()
         val events = collect("np3")
         awaitEvent(events) { it.int("kind") == 2L && it.int("state") == 3L }
         val token = onMain { PamMediaSession.current()!!.token }
@@ -136,7 +136,7 @@ class MediaSessionInstrumentedTest {
     fun withoutTheBackgroundOptionNowPlayingPlaysWithoutASession() {
         context.packageManager.setComponentEnabledSetting(service, PackageManager.COMPONENT_ENABLED_STATE_DISABLED, PackageManager.DONT_KILL_APP)
         assertFalse(PamMediaSession.available(context))
-        assertTrue(play("np4", listOf("podcast/ep1.wav"), TRACKS).ok)
+        play("np4", listOf("podcast/ep1.wav"), ONE_TRACK).assertOk()
         val events = collect("np4")
         awaitEvent(events) { it.int("kind") == 2L && it.int("state") == 3L }
         assertNull(onMain { PamMediaSession.current() })
@@ -153,7 +153,7 @@ class MediaSessionInstrumentedTest {
     fun playbackGoesOnForTwoMinutesWithTheAppInTheBackgroundAndTheScreenOff() {
         val dir = File(context.filesDir, "pam-files/podcast")
         wav(File(dir, "long.wav"), 150_000, rate = 8_000)
-        assertTrue(play("bg", listOf("podcast/long.wav"), JSONArray().put(JSONObject().put("title", "Long episode")).toString()).ok)
+        play("bg", listOf("podcast/long.wav"), JSONArray().put(JSONObject().put("title", "Long episode")).toString()).assertOk()
         val events = collect("bg")
         awaitEvent(events) { it.int("kind") == 2L && it.int("state") == 3L }
         waitUntil(10_000) { playbackServiceForeground() }
@@ -176,7 +176,9 @@ class MediaSessionInstrumentedTest {
 
     // region helpers
 
-    private data class Result(val ok: Boolean, val message: String)
+    private data class Result(val ok: Boolean, val message: String) {
+        fun assertOk() = assertTrue("play failed: $message", ok)
+    }
 
     private fun play(id: String, sources: List<String>, tracksJson: String? = null): Result {
         val values = mutableMapOf(
@@ -272,6 +274,11 @@ class MediaSessionInstrumentedTest {
         val TRACKS: String = JSONArray()
             .put(JSONObject().put("title", "Episode 1").put("artist", "The Show").put("album", "Season 2"))
             .put(JSONObject().put("title", "Episode 2").put("artist", "The Show"))
+            .toString()
+
+        /** One source takes at most one track entry ("Provide between 1 and 1 tracks"). */
+        val ONE_TRACK: String = JSONArray()
+            .put(JSONObject().put("title", "Episode 1").put("artist", "The Show").put("album", "Season 2"))
             .toString()
     }
 }

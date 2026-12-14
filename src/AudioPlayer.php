@@ -23,15 +23,23 @@ use Pam\Native\Modules\NativeModules;
  * presence in the state snapshot, so progress ticks, state changes and
  * swapping one player for another don't render the component. Templates read
  * position and state from fields the onProgress/onStateChange callbacks write.
+ *
+ * A player with nowPlaying() metadata is a media session player: when the app
+ * enables `plugins.audio.backgroundPlayback`, it keeps playing in the
+ * background and shows its track and controls on the lock screen, in the
+ * media notification (Android) and in Control Center (iOS).
  */
 final class AudioPlayer implements Disposable
 {
     public const string MODULE = 'audio-player';
+    private const int JSON = JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE;
 
     private static ?self $current = null;
 
     /** @var list<string> */
     private array $sources;
+    /** @var list<TrackMetadata> */
+    private array $tracks = [];
     private PlaybackRate $rate = PlaybackRate::X1;
     private AudioRoute $route = AudioRoute::Auto;
     private float $volume = 1.0;
@@ -48,7 +56,7 @@ final class AudioPlayer implements Disposable
 
     private function __construct(public readonly string $id, string $source)
     {
-        $this->sources = [self::source($source)];
+        $this->sources = [AudioSource::check($source, 'Audio sources')];
     }
 
     /** @param string $source https URL or a path relative to the PAM file sandbox (e.g. `voice/123.m4a`). */
@@ -80,8 +88,24 @@ final class AudioPlayer implements Disposable
             throw new InvalidArgumentException('A queue holds at most 200 items.');
         }
         foreach ($sources as $source) {
-            $this->sources[] = self::source($source);
+            $this->sources[] = AudioSource::check($source, 'Audio sources');
         }
+
+        return $this;
+    }
+
+    /**
+     * Track metadata for the lock screen and the media notification, one per
+     * source in queue order (items past the last one show no track details).
+     * Makes this player the app's media session player.
+     */
+    public function nowPlaying(TrackMetadata ...$tracks): self
+    {
+        $this->assertConfigurable();
+        if ($tracks === []) {
+            throw new InvalidArgumentException('Provide at least one track.');
+        }
+        $this->tracks = array_values($tracks);
 
         return $this;
     }
@@ -165,6 +189,17 @@ final class AudioPlayer implements Disposable
         return $this->listen('route', $handler);
     }
 
+    /**
+     * A lock-screen, notification, headset or Control Center control, already
+     * applied by the native player. Seek passes the new position in ms.
+     *
+     * @param Closure(RemoteCommand, int, AudioPlayer): void $handler
+     */
+    public function onRemoteCommand(Closure $handler): self
+    {
+        return $this->listen('remote', $handler);
+    }
+
     /** @param Closure(string, AudioPlayer): void $handler */
     public function onError(Closure $handler): self
     {
@@ -179,20 +214,27 @@ final class AudioPlayer implements Disposable
         if ($this->started) {
             return $this->resume();
         }
+        if (count($this->tracks) > count($this->sources)) {
+            throw new InvalidArgumentException('More nowPlaying() tracks than queued sources.');
+        }
         if (self::$current !== null && self::$current !== $this) {
             self::$current->stop();
         }
         self::$current = $this;
         $this->started = true;
-        NativeModules::call(self::MODULE, 'play', [
+        $payload = [
             'playerId' => $this->id,
-            'sourcesJson' => json_encode($this->sources, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE),
+            'sourcesJson' => json_encode($this->sources, self::JSON),
             'rate' => $this->rate->factor(),
             'route' => $this->route->value,
             'volume' => $this->volume,
             'startAt' => $this->startAtMillis,
             'progressInterval' => $this->progressIntervalMillis,
-        ], function (NativeModuleResult $result): void {
+        ];
+        if ($this->tracks !== []) {
+            $payload['tracksJson'] = json_encode(array_map(static fn (TrackMetadata $t): array => $t->toWire(), $this->tracks), self::JSON);
+        }
+        NativeModules::call(self::MODULE, 'play', $payload, function (NativeModuleResult $result): void {
             if (!$result->succeeded()) {
                 $this->fail($result->message());
 
@@ -291,6 +333,12 @@ final class AudioPlayer implements Disposable
         return $this->sources;
     }
 
+    /** @return list<TrackMetadata> */
+    public function tracks(): array
+    {
+        return $this->tracks;
+    }
+
     public function playbackRate(): PlaybackRate
     {
         return $this->rate;
@@ -338,6 +386,12 @@ final class AudioPlayer implements Disposable
                 $route = AudioRoute::tryFrom((int) ($values['route'] ?? 0));
                 if ($route !== null) {
                     $this->emit('route', $route, $this);
+                }
+                break;
+            case AudioEventKind::RemoteCommand:
+                $command = RemoteCommand::tryFrom((int) ($values['command'] ?? 0));
+                if ($command !== null) {
+                    $this->emit('remote', $command, max(0, (int) ($values['position'] ?? 0)), $this);
                 }
                 break;
         }
@@ -396,24 +450,5 @@ final class AudioPlayer implements Disposable
         if ($this->started) {
             throw new LogicException('Configure the queue before play().');
         }
-    }
-
-    private static function source(string $source): string
-    {
-        if (preg_match('#^https?://\S+$#i', $source) === 1 && strlen($source) <= 4096) {
-            return $source;
-        }
-        if (
-            $source === ''
-            || strlen($source) > 1024
-            || str_starts_with($source, '/')
-            || str_contains($source, '://')
-            || str_contains($source, '\\')
-            || preg_match('#(^|/)\.\.(/|$)#', $source) === 1
-        ) {
-            throw new InvalidArgumentException('Audio sources must be http(s) URLs or relative sandbox paths.');
-        }
-
-        return $source;
     }
 }

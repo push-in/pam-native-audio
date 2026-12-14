@@ -22,6 +22,7 @@ import androidx.lifecycle.ProcessLifecycleOwner
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
@@ -46,7 +47,11 @@ internal data class PlayerConfig(
     val volume: Float,
     val startAt: Long,
     val progressInterval: Long,
+    val tracks: List<TrackMetadata> = emptyList(),
 )
+
+/** Lock screen and notification details of one queued item. */
+internal data class TrackMetadata(val title: String, val artist: String?, val album: String?, val artwork: String?)
 
 /**
  * One ExoPlayer instance with a native queue, a native progress ticker,
@@ -54,7 +59,7 @@ internal data class PlayerConfig(
  * Every method must run on the main looper.
  */
 @OptIn(UnstableApi::class)
-class PamAudioPlayer internal constructor(context: Context, private val config: PlayerConfig) : SensorEventListener {
+class PamAudioPlayer internal constructor(context: Context, private val config: PlayerConfig) : SensorEventListener, RemoteCommandSink {
     val id: String = config.id
     internal val events = EventChannel(capacity = 64)
     private val app = context.applicationContext
@@ -139,13 +144,24 @@ class PamAudioPlayer internal constructor(context: Context, private val config: 
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
         player.addListener(listener)
-        player.setMediaSources(config.sources.map(::mediaSource))
+        player.setMediaSources(config.sources.mapIndexed { index, source -> mediaSource(source, config.tracks.getOrNull(index)) })
         player.playbackParameters = PlaybackParameters(config.rate)
         player.volume = config.volume
         if (config.startAt > 0) player.seekTo(0, config.startAt)
         player.prepare()
         player.playWhenReady = true
         applyRoute()
+        if (config.tracks.isNotEmpty()) PamMediaSession.attach(app, id, player, this)
+    }
+
+    override fun onRemoteCommand(command: Int, position: Long) {
+        if (finished) return
+        emit(
+            EVENT_REMOTE_COMMAND,
+            "command" to WireValue.Integer(command.toLong()),
+            "position" to WireValue.Integer(position),
+            "index" to WireValue.Integer(player.currentMediaItemIndex.toLong()),
+        )
     }
 
     fun pause() {
@@ -216,22 +232,37 @@ class PamAudioPlayer internal constructor(context: Context, private val config: 
         handler.removeCallbacks(ticker)
         updateProximityListening(false)
         routeToEarpiece(false, report = false)
+        PamMediaSession.detach(player)
         player.removeListener(listener)
         player.release()
         if (!ended) events.close()
     }
 
-    private fun mediaSource(source: String): MediaSource {
-        val uri = if (source.startsWith("http://", true) || source.startsWith("https://", true)) {
-            source.toUri()
-        } else {
-            val root = File(app.filesDir, "pam-files").canonicalFile
-            val file = File(root, source).canonicalFile
-            require(file.path.startsWith(root.path + File.separator)) { "Audio path escapes the sandbox" }
-            Uri.fromFile(file)
+    private fun mediaSource(source: String, track: TrackMetadata?): MediaSource {
+        val uri = resolve(source)
+        val item = MediaItem.Builder().setUri(uri)
+        if (track != null) {
+            item.setMediaMetadata(
+                MediaMetadata.Builder()
+                    .setTitle(track.title)
+                    .setArtist(track.artist)
+                    .setAlbumTitle(track.album)
+                    .setArtworkUri(track.artwork?.let(::resolve))
+                    .build(),
+            )
         }
         val factory = if (uri.scheme == "file") DefaultDataSource.Factory(app) else AudioCache.factory(app)
-        return ProgressiveMediaSource.Factory(factory).createMediaSource(MediaItem.fromUri(uri))
+        return ProgressiveMediaSource.Factory(factory).createMediaSource(item.build())
+    }
+
+    /** https URL as is; a relative path inside the PAM file sandbox. */
+    private fun resolve(source: String): Uri = if (source.startsWith("http://", true) || source.startsWith("https://", true)) {
+        source.toUri()
+    } else {
+        val root = File(app.filesDir, "pam-files").canonicalFile
+        val file = File(root, source).canonicalFile
+        require(file.path.startsWith(root.path + File.separator)) { "Audio path escapes the sandbox" }
+        Uri.fromFile(file)
     }
 
     // region routing
@@ -446,6 +477,7 @@ class PamAudioPlayer internal constructor(context: Context, private val config: 
         const val EVENT_ENDED = 4
         const val EVENT_FAILURE = 5
         const val EVENT_ROUTE = 6
+        const val EVENT_REMOTE_COMMAND = 7
 
         @SuppressLint("InlinedApi")
         private val HEADSET_TYPES = setOf(

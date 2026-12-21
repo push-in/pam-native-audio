@@ -20,9 +20,13 @@ PHP 8.5.
 Merged permissions: `INTERNET`, `ACCESS_NETWORK_STATE` (remote sources),
 `MODIFY_AUDIO_SETTINGS` (communication mode for the earpiece) and `WAKE_LOCK`
 (proximity screen-off). No runtime permission is needed. Dependencies:
-`androidx.media3:media3-exoplayer`, `media3-datasource` and `media3-database`
-`1.10.1`. The player requests transient audio focus, pauses when focus is lost
-and when headphones are unplugged ("becoming noisy"). Remote audio is cached in
+`androidx.media3:media3-exoplayer`, `media3-datasource`, `media3-database` and
+`media3-session` `1.10.1`. The player requests transient audio focus, pauses when focus is lost
+and when headphones are unplugged ("becoming noisy"). With background playback
+enabled (`plugins.audio.backgroundPlayback`, see the [guide](guide.md#background-playback)),
+the app also gets `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_MEDIA_PLAYBACK` and the
+exported `dev.pam.audio.PamAudioPlaybackService` (`mediaPlayback`), which accepts
+controllers from the app itself, System UI and trusted system apps only. Remote audio is cached in
 `cacheDir/pam-audio-cache` (64 MiB LRU).
 
 ### iOS
@@ -33,9 +37,13 @@ mode; the earpiece route uses `playAndRecord` with `voiceChat` and enables
 `UIDevice` proximity monitoring (the screen turns off at the ear). Playback
 pauses on interruptions (a phone call) and when headphones are unplugged.
 
-The package does not declare the `audio` background mode, so iOS suspends
-playback when the app goes to the background unless another plugin (for
-example `pam-native-calls`) or your host declares it.
+Background playback is opt-in (`plugins.audio.backgroundPlayback`, see the
+[guide](guide.md#background-playback)): it adds the `audio` background mode, and
+a `nowPlaying()` player then keeps playing in the background with Now Playing
+(`MPNowPlayingInfoCenter`) and remote commands (`MPRemoteCommandCenter`) from the
+`MediaPlayer` framework. Without it iOS suspends playback when the app goes to
+the background, unless another plugin (for example `pam-native-calls`) declares
+the mode.
 
 ### Sources
 

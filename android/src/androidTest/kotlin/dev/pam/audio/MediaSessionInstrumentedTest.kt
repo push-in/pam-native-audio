@@ -102,9 +102,9 @@ class MediaSessionInstrumentedTest {
         audio.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PAUSE))
         audio.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PAUSE))
 
-        val command = awaitEvent(events) { it.int("kind") == 7L }
+        // Applied, then reported (as on iOS): the paused state may come first.
+        val (command, _) = awaitEvents(events, { it.int("kind") == 7L }, { it.int("kind") == 2L && it.int("state") == 4L })
         assertEquals(RemoteCommandPlayer.COMMAND_PAUSE.toLong(), command.int("command"))
-        awaitEvent(events) { it.int("kind") == 2L && it.int("state") == 4L }
         assertFalse(onMain { AudioPlayers.get("np2")!!.isPlaying() })
     }
 
@@ -217,6 +217,25 @@ class MediaSessionInstrumentedTest {
             val event = queue.poll((deadline - System.currentTimeMillis()).coerceAtLeast(1), TimeUnit.MILLISECONDS)
             assertNotNull("event not received", event)
             if (predicate(event!!)) return event
+        }
+    }
+
+    /** The first event of each kind, in whatever order they come. */
+    private fun awaitEvents(
+        queue: LinkedBlockingQueue<Map<String, WireValue>>,
+        first: (Map<String, WireValue>) -> Boolean,
+        second: (Map<String, WireValue>) -> Boolean,
+    ): Pair<Map<String, WireValue>, Map<String, WireValue>> {
+        val deadline = System.currentTimeMillis() + 10_000
+        var a: Map<String, WireValue>? = null
+        var b: Map<String, WireValue>? = null
+        while (true) {
+            val foundA = a
+            val foundB = b
+            if (foundA != null && foundB != null) return foundA to foundB
+            val event = queue.poll((deadline - System.currentTimeMillis()).coerceAtLeast(1), TimeUnit.MILLISECONDS)
+                ?: throw AssertionError("event not received (first: ${foundA != null}, second: ${foundB != null})")
+            if (foundA == null && first(event)) a = event else if (foundB == null && second(event)) b = event
         }
     }
 

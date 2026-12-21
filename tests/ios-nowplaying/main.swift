@@ -51,10 +51,15 @@ let tracks = [
 ]
 
 // 1. Without the audio background mode nothing is published.
+// A fresh MPRemoteCommandCenter may report its commands enabled (it does
+// on the iOS 26 Simulator); without a target the system routes nothing to
+// the app, so the contract is that the opt-out attach registers nothing.
 let disabled = PamNowPlaying(infoCenter: info, commandCenter: commands, backgroundModes: { ["voip"] }, loadArtwork: { _, done in done(cover) })
+let enabledBefore = commands.playCommand.isEnabled
 check(!disabled.attach(FakeOwner(), tracks: tracks), "attach without UIBackgroundModes audio")
 check(info.nowPlayingInfo == nil, "no Now Playing without the opt-in")
-check(!commands.playCommand.isEnabled, "no remote commands without the opt-in")
+check(!disabled.isAttached && disabled.handle(.play) == .noActionableNowPlayingItem, "no remote commands without the opt-in")
+check(commands.playCommand.isEnabled == enabledBefore, "the opt-out attach leaves the command center alone")
 
 // 2. With it, the first track, position, duration, rate and queue are shown.
 let session = PamNowPlaying(infoCenter: info, commandCenter: commands, backgroundModes: { ["audio"] }, loadArtwork: { source, done in
